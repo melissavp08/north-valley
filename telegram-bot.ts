@@ -2,8 +2,9 @@
 // Recibe: actualizaciones de Telegram (webhook), cambios de la base (trigger) y el reloj (cron).
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
-const HOOK_SECRET = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
+const clean = (s?: string) => String(s ?? "").trim().replace(/^["'`]+|["'`]+$/g, "").trim();
+const TOKEN = clean(Deno.env.get("TELEGRAM_BOT_TOKEN")).replace(/^bot/i, "").replace(/\s+/g, "");
+const HOOK_SECRET = clean(Deno.env.get("TELEGRAM_WEBHOOK_SECRET"));
 const SB_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const SUITE = "https://melissavp08.github.io/north-valley/";
@@ -23,7 +24,8 @@ const addDays = (k: string, n: number) => { const d = new Date(k + "T12:00:00Z")
 const fold = (s: unknown) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 const MES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 const DIA = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
-const fmtDay = (k?: string) => { if (!k) return ""; const d = new Date(k + "T12:00:00Z"); return `${DIA[d.getUTCDay()]} ${d.getUTCDate()} ${MES[d.getUTCMonth()]}`; };
+const fmtDay = (k?: string) => { if (!k) return ""; const d = new Date(k + "T12:00:00Z"); const y = d.getUTCFullYear() !== new Date(todayKey() + "T12:00:00Z").getUTCFullYear() ? ` ${d.getUTCFullYear()}` : ""; return `${DIA[d.getUTCDay()]} ${d.getUTCDate()} ${MES[d.getUTCMonth()]}${y}`; };
+const rel = (k: string) => { const n = Math.round((Date.parse(k + "T12:00:00Z") - Date.parse(todayKey() + "T12:00:00Z")) / 864e5); return n === 0 ? "hoy" : n === 1 ? "mañana" : n === -1 ? "ayer" : n < 0 ? `hace ${-n} días` : `en ${n} días`; };
 
 const STATUS: D = { New: ["Nuevo", "todo"], Reviewed: ["Revisado", "todo"], Planned: ["Planeado", "todo"], "In Development": ["En proceso", "prog"], Fixed: ["Resuelto", "prog"], "In Testing": ["En revisión", "prog"], "Testing Complete": ["Revisión completa", "prog"], Deployed: ["Implementado", "prog"], Failed: ["Bloqueado", "failed"], Closed: ["Cerrado", "done"], Rejected: ["Rechazado", "done"], Removed: ["Descartado", "done"] };
 const stL = (k: string) => (STATUS[k] || STATUS.New)[0];
@@ -94,18 +96,8 @@ const byId = async (id: string) => (await issues()).find(i => i.id === id) || nu
 async function rootOf(i: D) { let r = i, g = 0; while (r?.parentId && g++ < 8) { const p = await byId(r.parentId); if (!p) break; r = p; } return r; }
 async function lvlOf(i: D): Promise<number> { let n = 0, r = i, g = 0; while (r?.parentId && g++ < 8) { const p = await byId(r.parentId); if (!p) break; n++; r = p; } return Math.min(6, (r.lvl || 4) + n); }
 const kind = async (i: D) => { if (i.type === "ticket") return "🎫 Ticket"; const l = await lvlOf(i); return `${LVE[l - 1]} ${LV[l - 1]}`; };
-async function threadFor(i: D) {
-  const c = await cfg(); const r = await rootOf(i);
-  if (r && r.type === "task" && r.lvl === 1) { if (!c.projects?.[r.id]) await ensureProject(r); const c2 = await cfg(); return c2.projects?.[r.id] || c2.topics?.tareas; }
-  return c.topics?.tareas;
-}
-async function ensureProject(r: D) {
-  const c = await cfg(); if (!c.groupId || c.projects?.[r.id]) return;
-  const t = await tg("createForumTopic", { chat_id: c.groupId, name: cut(`🎯 ${r.folio} · ${r.title || ""}`, 120), icon_color: 0xCB86DB });
-  if (!t) return; c.projects = { ...(c.projects || {}), [r.id]: t.message_thread_id }; await saveCfg(c);
-  const m = await post(t.message_thread_id, await progressText(r));
-  if (m) { await tg("pinChatMessage", { chat_id: c.groupId, message_id: m.message_id, disable_notification: true }); const c2 = await cfg(); c2.pins = { ...(c2.pins || {}), [r.id]: m.message_id }; await saveCfg(c2); }
-}
+async function threadFor(_i: D) { const c = await cfg(); return c.topics?.tareas; }
+async function ensureProject(_r: D) { await refreshBoard(); }
 async function progOf(i: D): Promise<number> { const ks = (await issues()).filter(k => k.parentId === i.id); if (!ks.length) return isDone(i) ? 1 : 0; let s = 0; for (const k of ks) s += await progOf(k); return s / ks.length; }
 async function treeOf(r: D) { const all = await issues(); const out: D[] = []; const walk = (p: D) => all.filter(k => k.parentId === p.id).forEach(k => { out.push(k); walk(k); }); walk(r); return out; }
 async function progressText(r: D) {
@@ -114,9 +106,31 @@ async function progressText(r: D) {
   const bar = "▓".repeat(Math.round(p / 10)) + "░".repeat(10 - Math.round(p / 10));
   return `🎯 <b>${esc(r.folio)} · ${esc(r.title)}</b>\n${bar} <b>${p}%</b>\n✅ ${done} cerradas · ⏳ ${open} abiertas${late ? ` · 🔴 ${late} vencidas` : ""}\n👤 Responsable: ${esc(r.owner || "—")}${r.due ? ` · 📅 ${fmtDay(r.due)}` : ""}\n<i>Se actualiza solo · ${fmtDay(today)}</i>`;
 }
-async function refreshPin(i: D) {
-  const r = await rootOf(i); const c = await cfg(); if (!r || r.lvl !== 1 || !c.pins?.[r.id]) return;
-  await tg("editMessageText", { chat_id: c.groupId, message_id: c.pins[r.id], text: await progressText(r), parse_mode: "HTML" });
+async function boardText() {
+  const today = todayKey(); const roots = (await issues()).filter(i => i.type === "task" && !i.parentId && i.lvl === 1 && !i.deleted);
+  const open = roots.filter(r => !isDone(r)).sort((a, b) => String(a.folio).localeCompare(String(b.folio)));
+  if (!open.length) return `📊 <b>Avance de proyectos</b>\n\nNo hay proyectos abiertos.\n<i>Se actualiza solo · ${fmtDay(today)}</i>`;
+  const rows: string[] = [];
+  for (const r of open) {
+    const p = Math.round((await progOf(r)) * 100), t = await treeOf(r); const done = t.filter(isDone).length, late = t.filter(x => !isDone(x) && x.due && x.due < today).length;
+    const bar = "▓".repeat(Math.round(p / 10)) + "░".repeat(10 - Math.round(p / 10));
+    rows.push(`🎯 <b>${esc(r.folio)}</b> · ${esc(cut(r.title, 60))}\n${bar} <b>${p}%</b> · ✅ ${done}/${t.length}${late ? ` · 🔴 ${late}` : ""} · 👤 ${esc(r.owner || "—")}`);
+  }
+  return `📊 <b>Avance de proyectos</b> (${open.length})\n\n${rows.join("\n\n")}\n\n<i>Se actualiza solo · ${fmtDay(today)}</i>`;
+}
+async function refreshBoard() {
+  const c = await cfg(); if (!c.groupId || !c.topics?.tareas) return; const text = await boardText();
+  if (c.boardMsg) { const r = await fetch(`https://api.telegram.org/bot${TOKEN}/editMessageText`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: c.groupId, message_id: c.boardMsg, text, parse_mode: "HTML" }) }).then(x => x.json()).catch(() => ({}));
+    if (r.ok || /not modified/i.test(r.description || "")) return; }
+  const m = await post(c.topics.tareas, text); if (!m) return;
+  await tg("pinChatMessage", { chat_id: c.groupId, message_id: m.message_id, disable_notification: true });
+  const c2 = await cfg(); c2.boardMsg = m.message_id; await saveCfg(c2);
+}
+async function refreshPin(_i: D) { await refreshBoard(); }
+async function dropProjectTopics() {
+  const c = await cfg(); const ths = Object.values(c.projects || {}); if (!ths.length || !c.groupId) return;
+  for (const th of ths) await tg("deleteForumTopic", { chat_id: c.groupId, message_thread_id: th });
+  c.projects = {}; c.pins = {}; await saveCfg(c); await refreshBoard();
 }
 const issueBtns = (i: D) => kb([[{ t: "✅ Terminé mi parte", d: "d:" + i.id }, { t: "⏰ Posponer 1 día", d: "z:" + i.id }], [{ t: "↗ Abrir en la suite", u: openUrl("folio=" + encodeURIComponent(i.folio)) }]]);
 const people = (i: D) => [...new Set([i.owner, ...(i.involved || [])].filter(Boolean))] as string[];
@@ -125,7 +139,6 @@ const lineOf = async (i: D) => `${await kind(i)} <b>${esc(i.folio)}</b> · ${esc
 async function onIssue(o: D | null, n: D | null, id: string) {
   if (!n) return; ISS = null; const i: D = { id, ...n }; const th = await threadFor(i); const head = await lineOf(i);
   if (!o) {
-    if (i.type === "task" && !i.parentId && i.lvl === 1) await ensureProject(i);
     const m = await post(th, `🆕 ${head}\n👤 ${esc(i.owner || "Sin responsable")}${(i.involved || []).length ? ` · 👥 ${esc(i.involved.join(", "))}` : ""}${i.due ? `\n📅 Vence: ${fmtDay(i.due)}` : ""}${i.desc ? `\n\n${esc(cut(i.desc, 250))}` : ""}`, { reply_markup: kb([[{ t: "↗ Abrir", u: openUrl("folio=" + encodeURIComponent(i.folio)) }]]) });
     if (m) await remember(m.chat.id, m.message_id, { k: "issue", id });
     for (const p of people(i)) if (p !== i.createdByName) await dm(p, `👤 <b>Te asignaron</b> ${head}\nPor: ${esc(i.createdByName || "—")}${i.due ? ` · 📅 ${fmtDay(i.due)}` : ""}`, { reply_markup: issueBtns(i) }, false, { k: "issue", id });
@@ -264,9 +277,8 @@ async function setupGroup(msg: D) {
   c.groupId = msg.chat.id; c.topics = c.topics || {}; c.admins = [...new Set([...(c.admins || []), ...(u ? [u.id] : [])])];
   for (const [k, name, color] of TOPICS) if (!c.topics[k]) { const t = await tg("createForumTopic", { chat_id: c.groupId, name, icon_color: color }); if (t) c.topics[k] = t.message_thread_id; }
   await saveCfg(c);
-  await post(c.topics.avisos, `🏔️ <b>North Valley conectado</b>\nAquí llegan los resúmenes del día (8:00) y de la semana (lunes).\n\n• Escribe en <b>✅ Tareas y tickets</b> con <code>#TAR-00012</code> para comentar una tarea.\n• En el tema de cada 🎯 proyecto, todo se guarda en su ficha.\n• Responde a un aviso para comentar ese registro.\n• <code>/votar ¿Pregunta? | Opción 1 | Opción 2</code> para decidir en equipo.`, { reply_markup: kb([[{ t: "🤖 Abrir mi chat con el bot", u: `https://t.me/${BOT_USER}` }]]) });
-  const all = (await issues()).filter(i => i.type === "task" && !i.parentId && i.lvl === 1 && !isDone(i));
-  for (const r of all) await ensureProject(r);
+  await post(c.topics.avisos, `🏔️ <b>North Valley conectado</b>\nAquí llegan los resúmenes del día (8:00) y de la semana (lunes).\n\n• Escribe en <b>✅ Tareas y tickets</b> con <code>#TAR-00012</code> para comentar una tarea.\n• Arriba de ✅ Tareas y tickets está fijado el avance de cada 🎯 proyecto.\n• Responde a un aviso para comentar ese registro.\n• <code>/votar ¿Pregunta? | Opción 1 | Opción 2</code> para decidir en equipo.`, { reply_markup: kb([[{ t: "🤖 Abrir mi chat con el bot", u: `https://t.me/${BOT_USER}` }]]) });
+  await refreshBoard();
 }
 async function poll(msg: D, u: D | null) {
   const parts = (msg.text || "").replace(/^\/votar(@\w+)?\s*/, "").split("|").map((s: string) => s.trim()).filter(Boolean);
@@ -288,6 +300,30 @@ async function onReaction(r: D) {
   const u = await userByTg(r.user?.id); const ref = await refOf(r.chat.id, r.message_id);
   await putDoc("tg_seen", `${r.chat.id}_${r.message_id}_${r.user?.id}`, { member: u?.id || r.user?.first_name || "", ref, at: Date.now() });
   if (ref?.k === "issue") { const cur = await getDoc("issues", ref.id); if (cur && u) await putDoc("issues", ref.id, { ...cur, seenBy: { ...(cur.seenBy || {}), [u.id]: new Date().toISOString() } }); }
+}
+
+/* ---------- agenda personal ---------- */
+async function agenda(me: string, onlyToday: boolean) {
+  const today = todayKey(), all = await myOpen(me); const l = onlyToday ? all.filter(i => i.due && i.due <= today) : all;
+  const evs = onlyToday ? (await listCol("events")).filter(e => e.date === today && !e.deleted).sort((a, b) => String(a.time).localeCompare(String(b.time))) : [];
+  const line = async (i: D, ind: string) => { const l2 = i.type === "ticket" ? 0 : await lvlOf(i); const em = i.type === "ticket" ? "🎫" : LVE[l2 - 1];
+    const meta = [i.due ? `${fmtDay(i.due)} · ${rel(i.due)}` : "", i.owner !== me ? "👥 participas" : "", i.status && i.status !== "New" ? stL(i.status) : ""].filter(Boolean).join(" · ");
+    return `${ind}${em} <b>${esc(i.folio)}</b> ${esc(cut(i.title, 70))}${meta ? `\n${ind}      <i>${esc(meta)}</i>` : ""}`; };
+  const block = async (title: string, list: D[], fold = false) => {
+    if (!list.length) return ""; const ids = new Set(list.map(i => i.id)); const out: string[] = [];
+    const depth = async (i: D) => { let d = 0, r = i; while (r.parentId && ids.has(r.parentId) && d < 6) { r = list.find(x => x.id === r.parentId)!; d++; } return d; };
+    const sorted = [...list].sort((a, b) => String(a.folio).localeCompare(String(b.folio), "es", { numeric: true }));
+    for (const i of sorted) out.push(await line(i, "   ".repeat(await depth(i))));
+    const body = out.join("\n");
+    return `\n\n<b>${title}</b> (${list.length})\n` + (fold && list.length > 4 ? `<blockquote expandable>${body}</blockquote>` : body);
+  };
+  const late = l.filter(i => i.due && i.due < today), now = l.filter(i => i.due === today), week = l.filter(i => i.due && i.due > today && i.due <= addDays(today, 7)), later = l.filter(i => i.due && i.due > addDays(today, 7)), none = l.filter(i => !i.due);
+  let t = onlyToday ? `☀️ <b>Tu día</b> · ${fmtDay(today)}` : `📋 <b>Tus pendientes</b> · ${l.length}`;
+  t += `\n🔴 ${late.length} vencidas · 🟠 ${now.length} hoy · 📅 ${week.length} esta semana`;
+  if (evs.length) t += `\n\n<b>📅 EVENTOS DE HOY</b>\n` + evs.map(e => `🕒 <b>${esc(e.time || "")}</b> ${esc(e.title)}${e.place ? `\n      <i>📍 ${esc(e.place)}</i>` : ""}`).join("\n");
+  t += await block("🔴 VENCIDAS", late) + await block("🟠 PARA HOY", now) + (onlyToday ? "" : await block("📅 ESTA SEMANA", week) + await block("🗓️ MÁS ADELANTE", later, true) + await block("⚪ SIN FECHA", none, true));
+  if (!l.length && !evs.length) t += "\n\n✨ Nada pendiente.";
+  return t.length > 4000 ? t.slice(0, 3990) + "…" : t;
 }
 
 /* ---------- chat privado: comandos ---------- */
@@ -341,16 +377,7 @@ async function onPrivate(msg: D) {
   const [cmd, ...rest] = text.split(/\s+/); const arg = rest.join(" ").trim(); const c0 = (cmd || "").toLowerCase().replace(/@\w+$/, "");
   if (c0 === "/start" || c0 === "/ayuda" || c0 === "/help") { await say(HELP, { reply_markup: kb([[{ t: "📱 Abrir North Valley", w: SUITE }]]) }); return; }
   if (c0 === "/app") { await say("📱 North Valley", { reply_markup: kb([[{ t: "Abrir", w: SUITE }]]) }); return; }
-  if (c0 === "/hoy" || c0 === "/pendientes") {
-    const today = todayKey(); let l = await myOpen(me);
-    if (c0 === "/hoy") l = l.filter(i => i.due && i.due <= today);
-    l.sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9")));
-    const evs = c0 === "/hoy" ? (await listCol("events")).filter(e => e.date === today && !e.deleted) : [];
-    let t = c0 === "/hoy" ? `☀️ <b>Tu día · ${fmtDay(today)}</b>\n` : `📋 <b>Tus pendientes</b> (${l.length})\n`;
-    if (evs.length) t += "\n📅 <b>Eventos</b>\n" + evs.sort((a, b) => String(a.time).localeCompare(String(b.time))).map(e => `• ${esc(e.time || "")} ${esc(e.title)}${e.place ? ` · 📍 ${esc(e.place)}` : ""}`).join("\n") + "\n";
-    t += l.length ? "\n" + (await Promise.all(l.slice(0, 25).map(async i => `${i.due && i.due < today ? "🔴" : i.due === today ? "🟠" : "⚪"} ${await lineOf(i)}${i.due ? ` · ${fmtDay(i.due)}` : ""}${i.owner !== me ? " · 👥" : ""}`))).join("\n") : "\n✨ Nada pendiente.";
-    await say(t); return;
-  }
+  if (c0 === "/hoy" || c0 === "/pendientes") { await say(await agenda(me, c0 === "/hoy"), { reply_markup: kb([[{ t: c0 === "/hoy" ? "📋 Todos mis pendientes" : "☀️ Solo hoy", d: c0 === "/hoy" ? "L:all" : "L:hoy" }, { t: "📱 Abrir la suite", w: SUITE }]]) }); return; }
   if (c0 === "/contacte") {
     if (!arg) { await say("Escribe: /contacte Nombre del contacto"); return; }
     const cs = (await contactsOf(me)).filter(c => fold(c.name).includes(fold(arg)));
@@ -424,6 +451,7 @@ async function onCallback(q: D) {
     const nd = addDays(i.due && i.due > todayKey() ? i.due : todayKey(), 1); await putDoc("issues", a, { ...i, due: nd, updated: new Date().toISOString(), updatedByName: me }); await ans(`⏰ Nueva fecha: ${fmtDay(nd)}`); await refreshPin(i); return; }
   if (k === "c") { const i = await getDoc("issues", a); if (!i) return ans("Ya no existe."); if (i.owner !== me) return ans("Solo el responsable la cierra.");
     await putDoc("issues", a, { ...i, status: "Closed", closedAt: new Date().toISOString(), updated: new Date().toISOString(), updatedByName: me }); await ans("✅ Cerrada"); await edit(`✅ Cerraste <b>${esc(i.folio)}</b> · ${esc(i.title)}`); return; }
+  if (k === "L") { await ans(); await edit(await agenda(me, a === "hoy"), kb([[{ t: a === "hoy" ? "📋 Todos mis pendientes" : "☀️ Solo hoy", d: a === "hoy" ? "L:all" : "L:hoy" }, { t: "📱 Abrir la suite", w: SUITE }]])); return; }
   if (k === "n") { await ans("Va, queda abierta"); await edit(msg.text ? esc(msg.text) + "\n\n⏳ Queda abierta." : "⏳ Queda abierta."); return; }
   if (k === "t") { await ans(); await registerTouch(msg.chat.id, me, a, "conv"); return; }
   if (k === "v") { const s = await getDoc("tg_state", String(q.from.id)); await ans(); await registerTouch(msg.chat.id, me, a, "visit", { loc: s?.loc }); return; }
@@ -446,6 +474,7 @@ async function onCallback(q: D) {
 /* ---------------- reloj ---------------- */
 async function tick() {
   const now = new Date(), L = local(now), today = todayKey(now), h = L.getUTCHours(), mi = L.getUTCMinutes(), wd = L.getUTCDay(); ISS = null;
+  await dropProjectTopics();
   const c = await cfg(); const users = await listCol("tg_users");
   // cola de silencio
   for (const q of await listCol("tg_queue")) { const u = users.find(x => x.id === q.member); if (u && !quietNow(u)) { const m = await tg("sendMessage", { chat_id: u.chatId, text: q.text, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...(q.extra || {}) }); if (m && q.ref) await remember(u.chatId, m.message_id, q.ref); await sb.from("docs").delete().eq("collection", "tg_queue").eq("id", q.id); } }
@@ -463,7 +492,7 @@ async function tick() {
     for (const u of users) {
       const mine = open.filter(i => i.owner === u.id || ((i.involved || []).includes(u.id) && !(i.doneBy || {})[u.id]));
       const md = mine.filter(i => i.due && i.due <= today); const myEv = evT.filter(e => e.assignee === u.id);
-      if (md.length || myEv.length) await dm(u.id, `☀️ <b>Tu día</b>\n${myEv.map(e => `📅 ${esc(e.time)} ${esc(e.title)}`).join("\n")}${myEv.length ? "\n" : ""}${(await Promise.all(md.slice(0, 12).map(async i => `${i.due < today ? "🔴" : "🟠"} ${await lineOf(i)}`))).join("\n")}`);
+      if (md.length || myEv.length) await dm(u.id, await agenda(u.id, true), { reply_markup: kb([[{ t: "📋 Todos mis pendientes", d: "L:all" }]]) });
       if (wd === 1 || wd === 4) { // seguimiento de contactos (lunes y jueves)
         const mineC = contacts.filter(x => (x.mediator || x.byName) === u.id && (!x.tgSnoozeUntil || x.tgSnoozeUntil <= today));
         const old = []; for (const x of mineC) { const lt = await lastTouch(x.id, touches); const days = lt?.date ? Math.round((Date.parse(today) - Date.parse(lt.date)) / 864e5) : 999; if (days >= 30) old.push({ x, days }); }
@@ -475,7 +504,7 @@ async function tick() {
     const esc2 = late.filter(i => Date.parse(today) - Date.parse(i.due) >= 2 * 864e5);
     if (esc2.length) for (const a of (c.admins || [])) await dm(a, `⚠️ <b>Atoradas</b> (vencidas hace 2+ días)\n${(await Promise.all(esc2.slice(0, 15).map(async i => `• ${await lineOf(i)} · 👤 ${esc(i.owner || "—")} · ${fmtDay(i.due)}`))).join("\n")}`);
     for (const i of late.filter(i => i.owner && i.due === addDays(today, -1))) await dm(i.owner, `⏰ Se venció ayer: ${await lineOf(i)}`, { reply_markup: issueBtns(i) }, true, { k: "issue", id: i.id });
-    for (const r of all.filter(i => i.type === "task" && !i.parentId && i.lvl === 1)) await refreshPin(r);
+    await refreshBoard();
   }
   // resumen semanal lunes 8:00
   if (wd === 1 && h === 8 && await once(`weekly_${today}`)) {
@@ -495,7 +524,8 @@ async function setup() {
   await tg("setMyCommands", { commands: [{ command: "votar", description: "¿Pregunta? | Opción 1 | Opción 2" }, { command: "setup", description: "Conectar o reparar los temas" }], scope: { type: "all_group_chats" } });
   await tg("setChatMenuButton", { menu_button: { type: "web_app", text: "📱 North Valley", web_app: { url: SUITE } } });
   await tg("setMyDescription", { description: "Asistente de North Valley: avisos, pendientes y chat del equipo conectados con la suite." });
-  return { webhook: !!w };
+  const me = await tg("getMe", {});
+  return { webhook: !!w, bot: me?.username || null, tokenShape: /^\d{6,}:[\w-]{30,}$/.test(TOKEN), secretOk: /^[A-Za-z0-9_-]{1,256}$/.test(HOOK_SECRET) };
 }
 
 /* ---------------- entrada ---------------- */
