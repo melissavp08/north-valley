@@ -211,6 +211,10 @@ body.locked .top,body.locked .side,body.locked .ftab,body.locked .scrim{display:
 .gfoot{font-size:11.5px;color:var(--faint);text-align:center}
 form.gform{display:grid;gap:14px}
 
+.tg-code{font:600 34px/1 Poppins,system-ui,sans-serif;letter-spacing:.3em;text-align:center;padding:16px;border:1px dashed #D97A45;border-radius:14px;background:#FFFFFF;color:#182837;font-variant-numeric:tabular-nums}
+.tg-open{display:flex;justify-content:center;text-decoration:none}
+.tg-sec{background:#FFFFFF!important;color:#182837!important;border:1px solid #E2E6E9!important}
+.tg-ok{padding:12px 14px;border-radius:14px;background:#E7F4EE;color:#1E6040;font-size:13.5px}
 dialog.nvdlg{border:1px solid var(--border);border-radius:var(--r);padding:0;background:var(--surface);color:var(--fg);width:min(560px,calc(100vw - 32px));max-height:calc(100dvh - 32px)}
 dialog.nvdlg::backdrop{background:var(--overlay)}
 .nvdlg .dh{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px;border-bottom:1px solid var(--border)}
@@ -269,6 +273,7 @@ dialog.nvdlg::backdrop{background:var(--overlay)}
   <div class="acct" id="acct"><button class="acctbtn" id="acctBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acctMenu"><span class="av" id="acctAv" aria-hidden="true"></span><span class="lbl" id="acctName"></span></button>
     <div class="acctmenu" id="acctMenu" role="menu" hidden><div class="who"><b id="acctWho"></b><small>Un solo acceso para el CRM y Tickets y tareas</small></div>
       <button type="button" role="menuitem" id="acctPw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M16 7l3 3M14 9l2 2"/></svg>Tu cuenta y contraseña</button>
+      <button type="button" role="menuitem" id="acctTg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4 3 11l6 2 2 6 3-4 5 4 2-15Z"/><path d="m9 13 8-6"/></svg>Conectar Telegram</button>
       <button type="button" role="menuitem" class="out" id="acctOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/></svg>Cerrar sesión</button></div></div>
 </header>
 <div class="stage" id="stage">
@@ -292,6 +297,21 @@ dialog.nvdlg::backdrop{background:var(--overlay)}
     <div class="gfoot"><button type="button" class="glink" id="gRep">¿Problemas para entrar? Avisar a TI</button><br>Un solo acceso para el CRM y Tickets y tareas.</div>
   </div>
 </div>
+<dialog class="nvdlg" id="tgDlg" aria-labelledby="tgDlgT">
+  <div class="dh"><div><b id="tgDlgT">✈️ Conectar Telegram</b><small>@northvalley_nv_bot · avisos, pendientes y chat del equipo</small></div><button type="button" class="x" id="tgDlgX" aria-label="Cerrar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db">
+    <section id="tgOk" hidden><div class="tg-ok">✅ <span id="tgOkTxt">Tu Telegram ya está ligado.</span></div></section>
+    <section id="tgNew">
+      <h3>1 · Abre el bot</h3>
+      <a class="gbtn tg-open" id="tgOpen" href="https://t.me/northvalley_nv_bot" target="_blank" rel="noopener">✈️ Abrir @northvalley_nv_bot</a>
+      <h3>2 · Si no se ligó solo, mándale este código</h3>
+      <div class="tg-code" id="tgCode">······</div>
+      <p class="hint2" style="margin:0" id="tgHint">Escríbele <b>/vincular</b> y el código. Vence en 30 minutos.</p>
+      <div class="gmsg" id="tgMsg" role="status"></div>
+    </section>
+    <section><button type="button" class="gbtn tg-sec" id="tgRe">🔄 Generar otro código</button></section>
+  </div>
+</dialog>
 <dialog class="nvdlg" id="acctDlg" aria-labelledby="acctDlgT">
   <div class="dh"><div><b id="acctDlgT">Tu cuenta</b><small id="acctDlgMail"></small></div><button type="button" class="x" id="acctDlgX" aria-label="Cerrar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
   <div class="db">
@@ -503,7 +523,7 @@ function makeSupa(){
   async function addNotes(id,notes){const {error}=await sb.rpc("nv_add_notes",{p_id:id,p_notes:notes});
     if(!error&&writeHook)try{const cur=col("issues")[id];if(cur)writeHook("issues",id,{...cur,notes:[]},{...cur,notes})}catch(e){}
     if(error)throw {code:"failed",message:/permiso/i.test(error.message)?"Tu acceso no permite comentar.":/no existe/i.test(error.message)?"Ese registro ya no existe.":"No se pudo publicar el comentario. Revisa tu conexión."}}
-  return {sb,claude,listen,blobUrl:pub,setProfile:p=>{profile=p},profile:()=>profile,writer,addNotes,onWrite:f=>{writeHook=f}};
+  return {sb,claude,listen,rpc:(n,a)=>sb.rpc(n,a||{}),blobUrl:pub,setProfile:p=>{profile=p},profile:()=>profile,writer,addNotes,onWrite:f=>{writeHook=f}};
 }
 
 const REAL=window.claude&&window.claude.use?window.claude:null;
@@ -865,6 +885,7 @@ show("crm");renderPar();
   let firstN=true;sub("notifs",l=>{const before=new Set(notifs.map(x=>x.id));notifs=l.filter(x=>x.to);renderBell();
     if(!firstN){const me=myName();notifs.filter(x=>!before.has(x.id)&&x.to===me&&x.from!==me).forEach(x=>toast(`${x.from} te mencionó${x.where&&x.where.label?" en "+x.where.label:""}`))}firstN=false});
   if(SUPA&&SUPA.onWrite)SUPA.onWrite((n,id,prev,v)=>{mentionHook(n,id,prev,v)});
+  try{const qp=new URLSearchParams(location.search),qf=qp.get("folio"),qc=qp.get("contact");if(qf||qc){history.replaceState(null,"",location.pathname+location.hash);setTimeout(()=>{if(qf)NVSuite.open("issues",{folio:qf});else NVSuite.open("crm",{contact:qc})},1500)}}catch(e){}
   sub("events",l=>{events=l.filter(e=>e.title&&e.date)});
 })();
 }
@@ -1011,6 +1032,16 @@ async function openAcct(){
   if(!d.open)d.showModal();
 }
 $("acctDlgX").onclick=()=>$("acctDlg").close();
+async function tgCode(){const m=$("tgMsg");m.textContent="";$("tgCode").textContent="······";
+  try{const {data,error}=await SUPA.rpc("nv_tg_code");if(error)throw error;$("tgCode").textContent=data;$("tgOpen").href="https://t.me/northvalley_nv_bot?start="+data;$("tgHint").innerHTML="Escríbele <b>/vincular "+data+"</b>. Vence en 30 minutos."}
+  catch(e){m.className="gmsg bad";m.textContent="No se pudo generar el código. Inténtalo de nuevo."}}
+async function openTg(){const d=$("tgDlg");$("acctMenu").hidden=true;if(!SUPA){toast("Inicia sesión para continuar.");return}
+  $("tgOk").hidden=true;$("tgNew").hidden=false;if(!d.open)d.showModal();
+  try{const {data}=await SUPA.rpc("nv_tg_status");if(data&&data.linked){$("tgOk").hidden=false;$("tgOkTxt").textContent="Tu Telegram ya está ligado"+(data.username?" como @"+data.username:"")+". Si cambiaste de teléfono o de cuenta, genera otro código.";$("tgNew").hidden=true;return}}catch(e){}
+  tgCode()}
+$("acctTg").onclick=openTg;$("tgDlgX").onclick=()=>$("tgDlg").close();
+$("tgDlg").addEventListener("click",e=>{if(e.target===$("tgDlg"))$("tgDlg").close()});
+$("tgRe").onclick=()=>{$("tgOk").hidden=true;$("tgNew").hidden=false;tgCode()};
 $("acctDlg").addEventListener("click",e=>{if(e.target===$("acctDlg"))$("acctDlg").close()});
 $("pwForm").onsubmit=async e=>{e.preventDefault();const m=$("pwMsg"),b=e.target.querySelector(".gbtn");
   const a=$("pwA").value,c=$("pwB").value;
